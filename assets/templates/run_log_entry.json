@@ -1,0 +1,17 @@
+{
+  "run_id": 1,
+  "timestamp": "2026-01-01T00:00:00Z",
+  "task": "short description of the completed task",
+  "nodes_visited": [
+    "AGENTS.md",
+    "src/core/router.py"
+  ],
+  "dead_ends": [
+    "src/legacy/old_helper.py"
+  ],
+  "retries": 0,
+  "outcome": "success",
+  "input_tokens": null,
+  "output_tokens": null,
+  "efficiency_score": 0.92
+}
