@@ -1,19 +1,19 @@
 # wjhrouting
 
-**wjhrouting** is a universal, cross-agent AI skill inspired by *Physarum polycephalum* (slime mold) transport networks. It attaches a non-invasive `.wjhrouting/` overlay inside any AI skill or AI-native software repository, maps files as interconnected nodes and veins, reinforces token-efficient pathways on every run, creates direct-hop shortcuts, avoids dead-end traps, and proposes folder improvements or pruning only with your approval.
+**wjhrouting** (v2.1) is a universal, cross-agent AI skill inspired by *Physarum polycephalum* (slime mold) transport networks. It attaches a non-invasive `.wjhrouting/` overlay inside any AI skill or AI-native software repository, maps files as interconnected nodes and veins, indexes Markdown anchors and code symbols using Python stdlib only, serves section-sliced context briefs via `route.py`, learns cluster-scoped conductivity, Hebbian co-activation, anchor flux, and reflex warnings on every run, creates direct-hop shortcuts, avoids dead-end traps, and proposes folder improvements or pruning only with your approval.
 
 **Repository:** [https://github.com/wasimjh/wjhrouting](https://github.com/wasimjh/wjhrouting) | **License:** MIT
 
 ## Features
 
-- **Hybrid & Non-Invasive:** Attaches `.wjhrouting/` and a tiny pointer in `AGENTS.md` (plus optional 1-line `@AGENTS.md` pointers for `CLAUDE.md` and `GEMINI.md` via `--agent-pointers`) without altering existing files.
-- **Local & GitHub Support:** Scans local directories directly or shallow-clones public GitHub URLs automatically.
-- **Auto-Detect Archetypes:** Distinguishes between AI skills (`SKILL.md`, `references/`, `scripts/`) and AI-native software (`src/`, `agents/`, `prompts/`, `tests/`) to apply tailored token budgets and tips.
-- **Input + Output Token Efficiency:** Scores every run using both automatic proxies (estimated tokens read, hop count, dead-end reads, retries) and optional logged `input_tokens` / `output_tokens`.
+- **Hybrid & Non-Invasive:** Attaches `.wjhrouting/` and a compact pointer in `AGENTS.md` (plus optional 1-line `@AGENTS.md` pointers for `CLAUDE.md` and `GEMINI.md` via `--agent-pointers`) without altering existing docs or source files.
+- **Active Router CLI (`route.py`):** Query best files with a cold-start conductivity ramp (`query`), locate symbols across languages (`symbol`), slice large files down to top-scoring sections (`slice`), emit compact task context bundles (`brief`), and inspect inbound/outbound + co-activated neighbors (`web`).
+- **Load Policies & Stdlib Indexing:** Auto-classifies lockfiles/minified assets as `never_fetch` and oversized files as `disk_only`; extracts Markdown `##`/`###` anchors, Python AST symbols/sections, and JS/TS/Rust/Go/Java/C++ declarations with zero external packages.
+- **Cluster-Scoped Decay & Hebbian Co-Activation:** Scopes conductivity decay to the active folder/domain cluster so cross-domain work never triggers false atrophy, while pairing files that succeed together into `coactivation` companions.
+- **Reflex Memory & Over-Fetch Telemetry:** Recurring `--fail-reason` errors promote into `reflex_warnings` surfaced in `routes.md` and `route.py brief`; `--fetched` tracks `waste_ratio` per cluster; `--from-git` optionally harvests modified paths from git.
 - **Direct-Hop Synthesis & Trap Avoidance:** Repeated efficient multi-hop chains (`A -> B -> C`) automatically generate 1-hop shortcuts (`A -> C`), while chronic dead-ends surface in an **Avoid** block inside `.wjhrouting/routes.md`.
-- **Blind-Agent Walk Test & Crowded-Folder Indexer:** `validate.py --walk-test` checks hop reachability from entry nodes and ignores links inside fenced code blocks; `index_folder.py` creates compact `_index.md` router nodes for crowded folders (>15 files).
-- **Approval-Gated Pruning & Safe Executor:** Unvisited or wasteful nodes decay over runs and surface in `.wjhrouting/proposals.md`. Execute approved moves/archives safely via `apply_proposal.py` (dry-run by default; copy-verify-remove + inbound reference rewrite on `--approve`).
-- **Zero Dependencies:** Pure Python 3 standard library + plain Markdown/JSON. Degrades gracefully in shell-less agents.
+- **Blind-Agent Walk Test & Approval-Gated Pruning:** `validate.py --walk-test` verifies hop reachability, `load_policy`, and anchor line bounds; `propose.py` flags cluster-scoped atrophy and `load_policy`-aware bloat tips; `apply_proposal.py` executes approved moves/archives safely.
+- **Zero Dependencies & Backward Compatible:** Pure Python 3 standard library + plain Markdown/JSON. Existing v1.2.0 overlays auto-upgrade cleanly via `init_map.py --refresh`.
 
 ## Cross-Agent Installation
 
@@ -37,23 +37,30 @@ git clone https://github.com/wasimjh/wjhrouting.git ~/.agents/skills/wjhrouting
 # 1. Initialize on a local repo or GitHub URL (+ optional 1-line CLAUDE.md/GEMINI.md pointers)
 python3 wjhrouting/scripts/init_map.py ./my-repo --agent-pointers
 
-# 2. Log a completed agent run (updates conductivity, decay, shortcuts, and dead-end traps)
+# 2. Route before starting a task (brief, query, symbol, slice, or web)
+python3 wjhrouting/scripts/route.py brief ./my-repo --task "add auth middleware"
+python3 wjhrouting/scripts/route.py symbol ./my-repo verify_jwt
+
+# 3. Log a completed agent run (updates cluster conductivity, co-activation, shortcuts & reflex warnings)
 python3 wjhrouting/scripts/log_run.py ./my-repo \
   --task "add auth middleware" \
   --nodes "AGENTS.md,src/auth/router.py,src/auth/jwt.py" \
   --dead-ends "src/legacy/session.py" \
+  --fetched "AGENTS.md,src/auth/router.py,src/auth/jwt.py,src/legacy/session.py" \
+  --sections "src/auth/jwt.py#verify-jwt" \
   --retries 0 \
   --outcome success \
   --input-tokens 2100 \
   --output-tokens 740
 
-# 3. Propose tips, run walk-test, preview crowded-folder indexes, and render graph
+# 4. Propose tips, run walk-test, preview crowded-folder indexes, and render graph
 python3 wjhrouting/scripts/propose.py ./my-repo
+python3 wjhrouting/scripts/calibrate.py ./my-repo  # dry-run; pass --approve to apply or --reset-overrides to revert
 python3 wjhrouting/scripts/validate.py ./my-repo --walk-test
 python3 wjhrouting/scripts/index_folder.py ./my-repo --crowded
 python3 wjhrouting/scripts/render_graph.py ./my-repo
 
-# 4. Preview and safely apply an approved archive or move
+# 5. Preview and safely apply an approved archive or move
 python3 wjhrouting/scripts/apply_proposal.py ./my-repo --archive src/legacy/session.py
 python3 wjhrouting/scripts/apply_proposal.py ./my-repo --archive src/legacy/session.py --approve
 ```
@@ -64,14 +71,14 @@ Inside the target repository:
 
 ```text
 <target-repo>/
-├── AGENTS.md                   # Compact 6-line routing hook
+├── AGENTS.md                   # Compact routing hook
 ├── CLAUDE.md / GEMINI.md       # Optional 1-line @AGENTS.md pointers (--agent-pointers)
 └── .wjhrouting/
-    ├── config.json             # Archetype, token budgets, decay & threshold settings
-    ├── network.json            # Physarum node-vein graph & conductivity weights
-    ├── routes.md               # Ultra-compact (<50 lines) shortcuts, top nodes & dead-end traps
+    ├── config.json             # Archetype, budgets, load-policy overrides & v2.0 thresholds
+    ├── network.json            # Physarum graph, anchors, symbols, clusters, coactivation & reflex warnings
+    ├── routes.md               # Ultra-compact (<50 lines) shortcuts, top nodes, never-fetch & reflex warnings
     ├── run_log.jsonl           # Append-only telemetry log for every run
-    ├── proposals.md            # Ranked tips & pruning candidates awaiting approval
+    ├── proposals.md            # Ranked tips & cluster-scoped pruning candidates awaiting approval
     ├── graph.html              # Interactive offline SVG/HTML network visualization
-    └── tools/                  # Local copies of all 7 stdlib scripts for standalone use
+    └── tools/                  # Local copies of all 9 stdlib scripts (including route.py) for standalone use
 ```

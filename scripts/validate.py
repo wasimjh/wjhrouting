@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate .wjhrouting/ overlay health, relative link integrity, and blind-agent hop reachability."""
+"""Validate .wjhrouting/ overlay health, load_policy, anchor bounds, link integrity, and blind-agent hop reachability."""
 
 import argparse
 import json
@@ -12,6 +12,7 @@ from pathlib import Path
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#\s]+)")
 AT_PTR_RE = re.compile(r"^\s*@([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)\s*$", re.MULTILINE)
 HOOK_START = "<!-- wjhrouting:start -->"
+VALID_LOAD_POLICIES = {"always", "on_demand", "disk_only", "never_fetch"}
 
 
 def strip_fenced_code(text: str) -> str:
@@ -30,6 +31,11 @@ def strip_fenced_code(text: str) -> str:
             if stripped.startswith(fence_char):
                 in_fence = False
     return "\n".join(out_lines)
+
+
+def _version_tuple(ver: str) -> tuple[int, ...]:
+    parts = re.findall(r"\d+", str(ver))
+    return tuple(int(p) for p in parts) if parts else (0,)
 
 
 def run_walk_test(nodes: dict, edges: list[dict], max_hops: int = 3) -> dict:
@@ -53,7 +59,11 @@ def run_walk_test(nodes: dict, edges: list[dict], max_hops: int = 3) -> dict:
                 dist[nxt] = dist[cur] + 1
                 q.append(nxt)
 
-    core_nodes = [p for p, m in nodes.items() if m.get("role") == "core"]
+    core_nodes = [
+        p
+        for p, m in nodes.items()
+        if m.get("role") == "core" and m.get("load_policy", "on_demand") != "never_fetch"
+    ]
     reachable_fast = [p for p in core_nodes if p in dist and dist[p] <= max_hops]
     too_deep = [p for p in core_nodes if p in dist and dist[p] > max_hops]
     islands = [p for p in core_nodes if p not in dist]
@@ -77,6 +87,7 @@ def main() -> None:
     root = Path(args.target).resolve()
     wjh_dir = root / ".wjhrouting"
     net_path = wjh_dir / "network.json"
+    cfg_path = wjh_dir / "config.json"
     routes_path = wjh_dir / "routes.md"
 
     errors: list[str] = []
@@ -87,12 +98,43 @@ def main() -> None:
         sys.exit(1)
 
     network = json.loads(net_path.read_text(encoding="utf-8"))
+    config = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
     nodes: dict = network.get("nodes", {})
     edges: list[dict] = network.get("edges", [])
 
-    for p in nodes:
-        if not (root / p).exists():
+    if _version_tuple(config.get("version", "1.0.0")) >= (2, 0, 0):
+        if not (wjh_dir / "tools" / "route.py").exists():
+            errors.append(".wjhrouting/tools/route.py is missing for v2.0+ overlay (run init_map.py --refresh)")
+    if _version_tuple(config.get("version", "1.0.0")) >= (2, 1, 0):
+        if not (wjh_dir / "tools" / "calibrate.py").exists():
+            errors.append(".wjhrouting/tools/calibrate.py is missing for v2.1+ overlay (run init_map.py --refresh)")
+
+    for p, meta in nodes.items():
+        full = root / p
+        if not full.exists():
             errors.append(f"Mapped node missing on disk: {p} (run init_map.py --refresh)")
+            continue
+
+        pol = meta.get("load_policy")
+        if pol is not None and pol not in VALID_LOAD_POLICIES:
+            errors.append(f"Invalid load_policy '{pol}' on {p} (expected one of {sorted(VALID_LOAD_POLICIES)})")
+
+        anchors = meta.get("anchors") or []
+        if anchors:
+            try:
+                line_count = len(full.read_text(encoding="utf-8", errors="ignore").splitlines())
+            except OSError:
+                line_count = 0
+            for anc in anchors:
+                bounds = anc.get("lines")
+                if not isinstance(bounds, list) or len(bounds) != 2:
+                    warnings.append(f"Malformed anchor bounds in {p}#{anc.get('slug', '?')}")
+                    continue
+                start, end = bounds
+                if start < 1 or end < start or (line_count > 0 and end > line_count):
+                    warnings.append(
+                        f"Stale anchor bounds in {p}#{anc.get('slug', '?')} ({start}-{end} vs {line_count} lines; run init_map.py --refresh)"
+                    )
 
     for e in edges:
         if e.get("source") not in nodes or e.get("target") not in nodes:

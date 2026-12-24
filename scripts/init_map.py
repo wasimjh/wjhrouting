@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Initialize or refresh a non-invasive .wjhrouting/ Physarum routing overlay."""
+"""Initialize or refresh a non-invasive .wjhrouting/ Physarum routing overlay (v2.1.0)."""
 
 import argparse
+import ast
+import fnmatch
 import json
 import os
 import re
@@ -10,6 +12,8 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+VERSION = "2.1.0"
 
 IGNORE_DIRS = {
     ".git",
@@ -30,6 +34,20 @@ IGNORE_DIRS = {
 }
 
 IGNORE_FILES = {".DS_Store", "Thumbs.db"}
+
+NEVER_FETCH_NAMES = {
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "Cargo.lock",
+    "poetry.lock",
+    "uv.lock",
+    "go.sum",
+}
+
+NEVER_FETCH_SUFFIXES = (".min.js", ".min.css", ".map")
+
+DISK_ONLY_NAMES = {"changelog.md", "version-history.md"}
 
 ARCHETYPE_DEFAULTS = {
     "ai-skill": {
@@ -52,27 +70,93 @@ ARCHETYPE_DEFAULTS = {
     },
 }
 
+V2_CONFIG_DEFAULTS = {
+    "cold_start_runs": 3,
+    "reflex_min_hits": 2,
+    "disk_only_token_threshold": 15000,
+    "max_coactivation_pairs": 64,
+    "max_anchor_flux": 64,
+    "max_reflex_warnings": 32,
+    "load_policy_overrides": {
+        "never_fetch": [],
+        "disk_only": [],
+        "always": [],
+    },
+}
+
 HOOK_START = "<!-- wjhrouting:start -->"
 HOOK_END = "<!-- wjhrouting:end -->"
 DEFAULT_HOOK = """<!-- wjhrouting:start -->
 ## Adaptive Routing (`wjhrouting`)
-- **Before starting a task:** Read `.wjhrouting/routes.md` first and jump directly to the highest-conductivity nodes or direct-hop shortcuts.
+- **Before starting a task:** Read `.wjhrouting/routes.md` first, or query the router directly:
+  `python3 .wjhrouting/tools/route.py brief . --task "<task>"` (also supports `query`, `symbol`, `slice`, `web`).
 - **After finishing a task:** Log the run so the network reinforces efficient paths and flags wasteful folders:
   `python3 .wjhrouting/tools/log_run.py . --task "<task>" --nodes "<comma,paths>" --dead-ends "<unused,paths>" --retries <n> --outcome <success|partial|failure>`
-  *(Optional: add `--input-tokens <n> --output-tokens <n>` if known. In shell-less agents, append one JSON line to `.wjhrouting/run_log.jsonl`.)*
+  *(Optional: `--cluster <name>`, `--fetched "<paths>"`, `--sections "<path#slug>"`, `--fail-reason "<err>"`, `--from-git`, `--input-tokens <n>`, `--output-tokens <n>`.)*
 - **Never prune or move files automatically:** Review `.wjhrouting/proposals.md` and ask the user before applying structural changes.
 <!-- wjhrouting:end -->
 """
 
 TOOL_SCRIPTS = (
     "init_map.py",
+    "route.py",
     "log_run.py",
     "propose.py",
+    "calibrate.py",
     "validate.py",
     "apply_proposal.py",
     "index_folder.py",
     "render_graph.py",
 )
+
+MAX_EXTRACT_BYTES = 2 * 1024 * 1024
+MAX_ANCHORS_PER_FILE = 80
+MAX_SYMBOLS_PER_FILE = 120
+
+MD_HEADING_RE = re.compile(r"^(#{2,3})\s+(.+?)\s*#*\s*$")
+
+LANG_SYMBOL_PATTERNS: dict[str, list[tuple[str, re.Pattern[str]]]] = {
+    "js": [
+        ("function", re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)")),
+        ("class", re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)")),
+        ("const", re.compile(r"^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=")),
+        ("type", re.compile(r"^\s*(?:export\s+)?(?:interface|type)\s+([A-Za-z_$][\w$]*)")),
+    ],
+    "rust": [
+        ("fn", re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][\w]*)")),
+        ("struct", re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_][\w]*)")),
+        ("enum", re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_][\w]*)")),
+        ("trait", re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+([A-Za-z_][\w]*)")),
+        ("mod", re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][\w]*)")),
+    ],
+    "go": [
+        ("func", re.compile(r"^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_][\w]*)\s*\(")),
+        ("type", re.compile(r"^\s*type\s+([A-Za-z_][\w]*)\s+(?:struct|interface)\b")),
+    ],
+    "java": [
+        ("class", re.compile(r"^\s*(?:public|protected|private)?\s*(?:static\s+)?(?:abstract\s+|final\s+)?(?:class|interface|enum|record)\s+([A-Za-z_][\w]*)")),
+    ],
+    "cpp": [
+        ("type", re.compile(r"^\s*(?:template\s*<[^>]+>\s*)?(?:class|struct|enum|namespace)\s+([A-Za-z_][\w]*)\b")),
+    ],
+}
+
+EXT_TO_LANG = {
+    ".js": "js",
+    ".jsx": "js",
+    ".ts": "js",
+    ".tsx": "js",
+    ".mjs": "js",
+    ".cjs": "js",
+    ".rs": "rust",
+    ".go": "go",
+    ".java": "java",
+    ".c": "cpp",
+    ".h": "cpp",
+    ".cpp": "cpp",
+    ".hpp": "cpp",
+    ".cc": "cpp",
+}
 
 
 def strip_fenced_code(text: str) -> str:
@@ -91,6 +175,11 @@ def strip_fenced_code(text: str) -> str:
             if stripped.startswith(fence_char):
                 in_fence = False
     return "\n".join(out_lines)
+
+
+def slugify(title: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+    return slug or "section"
 
 
 def is_github_url(target: str) -> bool:
@@ -167,6 +256,169 @@ def classify_role(rel_path: str) -> str:
     if lower.endswith((".py", ".ts", ".js", ".go", ".rs", ".md")):
         return "core"
     return "leaf"
+
+
+def _matches_override(rel_path: str, patterns: list[str]) -> bool:
+    name = Path(rel_path).name
+    for pat in patterns:
+        if rel_path == pat or name == pat or fnmatch.fnmatch(rel_path, pat) or fnmatch.fnmatch(name, pat):
+            return True
+    return False
+
+
+def classify_load_policy(rel_path: str, role: str, est_tokens: int, config: dict) -> str:
+    name = Path(rel_path).name
+    lower = rel_path.lower()
+    disk_only_thresh = int(config.get("disk_only_token_threshold", 15000))
+
+    if name in NEVER_FETCH_NAMES or lower.endswith(NEVER_FETCH_SUFFIXES):
+        policy = "never_fetch"
+    elif est_tokens > disk_only_thresh or name.lower() in DISK_ONLY_NAMES:
+        policy = "disk_only"
+    elif role in {"entry", "router"} and est_tokens <= 4000:
+        policy = "always"
+    else:
+        policy = "on_demand"
+
+    overrides = config.get("load_policy_overrides") or {}
+    for candidate in ("always", "disk_only", "never_fetch"):
+        pats = overrides.get(candidate) or []
+        if pats and _matches_override(rel_path, pats):
+            policy = candidate
+    return policy
+
+
+def extract_anchors_and_symbols(full: Path) -> tuple[list[dict], list[dict]]:
+    """Stdlib-only layered extractor for Markdown headings, Python AST, and common language declarations."""
+    suffix = full.suffix.lower()
+    if suffix not in {".md", ".mdx", ".markdown", ".py"} and suffix not in EXT_TO_LANG:
+        return [], []
+    try:
+        if full.stat().st_size > MAX_EXTRACT_BYTES:
+            return [], []
+        text = full.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return [], []
+
+    lines = text.splitlines()
+    total_lines = len(lines)
+    if total_lines == 0:
+        return [], []
+
+    anchors: list[dict] = []
+    symbols: list[dict] = []
+
+    if suffix in {".md", ".mdx", ".markdown"}:
+        in_fence = False
+        fence_char = ""
+        raw_headings: list[tuple[int, int, str]] = []
+        for idx, line in enumerate(lines, start=1):
+            stripped = line.lstrip()
+            if not in_fence:
+                if stripped.startswith(("```", "~~~")):
+                    in_fence = True
+                    fence_char = stripped[:3]
+                    continue
+                m = MD_HEADING_RE.match(line)
+                if m:
+                    level = len(m.group(1))
+                    title = m.group(2).strip()
+                    raw_headings.append((idx, level, title))
+            else:
+                if stripped.startswith(fence_char):
+                    in_fence = False
+
+        seen_slugs: dict[str, int] = {}
+        for i, (start_line, level, title) in enumerate(raw_headings):
+            end_line = total_lines
+            for next_start, next_level, _ in raw_headings[i + 1 :]:
+                if next_level <= level:
+                    end_line = max(start_line, next_start - 1)
+                    break
+            base_slug = slugify(title)
+            count = seen_slugs.get(base_slug, 0) + 1
+            seen_slugs[base_slug] = count
+            slug = base_slug if count == 1 else f"{base_slug}-{count}"
+            anchors.append(
+                {
+                    "slug": slug,
+                    "title": title,
+                    "kind": f"h{level}",
+                    "lines": [start_line, end_line],
+                }
+            )
+            if len(anchors) >= MAX_ANCHORS_PER_FILE:
+                break
+        return anchors, symbols
+
+    if suffix == ".py":
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            return [], []
+        seen_slugs = {}
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                kind = "class" if isinstance(node, ast.ClassDef) else "function"
+                start_line = getattr(node, "lineno", 1)
+                end_line = getattr(node, "end_lineno", start_line) or start_line
+                symbols.append({"name": node.name, "kind": kind, "line": start_line})
+                base_slug = slugify(node.name)
+                count = seen_slugs.get(base_slug, 0) + 1
+                seen_slugs[base_slug] = count
+                slug = base_slug if count == 1 else f"{base_slug}-{count}"
+                anchors.append(
+                    {
+                        "slug": slug,
+                        "title": f"{kind} {node.name}",
+                        "kind": kind,
+                        "lines": [start_line, min(total_lines, max(start_line, end_line))],
+                    }
+                )
+                if isinstance(node, ast.ClassDef):
+                    for child in node.body:
+                        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            symbols.append(
+                                {
+                                    "name": f"{node.name}.{child.name}",
+                                    "kind": "method",
+                                    "line": getattr(child, "lineno", start_line),
+                                }
+                            )
+                            if len(symbols) >= MAX_SYMBOLS_PER_FILE:
+                                break
+            if len(anchors) >= MAX_ANCHORS_PER_FILE or len(symbols) >= MAX_SYMBOLS_PER_FILE:
+                break
+        return anchors[:MAX_ANCHORS_PER_FILE], symbols[:MAX_SYMBOLS_PER_FILE]
+
+    lang = EXT_TO_LANG.get(suffix)
+    if lang:
+        patterns = LANG_SYMBOL_PATTERNS[lang]
+        seen_sym: set[tuple[str, int]] = set()
+        in_block_comment = False
+        for idx, line in enumerate(lines, start=1):
+            stripped = line.strip()
+            if in_block_comment:
+                if "*/" in stripped:
+                    in_block_comment = False
+                continue
+            if stripped.startswith("/*"):
+                if "*/" not in stripped:
+                    in_block_comment = True
+                continue
+            if stripped.startswith(("//", "#")):
+                continue
+            for kind, pat in patterns:
+                m = pat.match(line)
+                if m:
+                    name = m.group(1)
+                    if (name, idx) not in seen_sym:
+                        seen_sym.add((name, idx))
+                        symbols.append({"name": name, "kind": kind, "line": idx})
+                    break
+            if len(symbols) >= MAX_SYMBOLS_PER_FILE:
+                break
+    return anchors, symbols
 
 
 def extract_static_edges(root: Path, rel_paths: list[str]) -> list[dict]:
@@ -254,18 +506,49 @@ def extract_static_edges(root: Path, rel_paths: list[str]) -> list[dict]:
     return list(edges.values())
 
 
+def count_atrophy_watch(network: dict, config: dict) -> int:
+    nodes = network.get("nodes", {})
+    clusters = network.get("clusters", {})
+    atrophy_threshold = float(config.get("atrophy_threshold", 0.25))
+    min_runs = int(config.get("min_runs_before_prune", 5))
+    total_runs = int(network.get("total_runs", 0))
+
+    count = 0
+    for path, meta in nodes.items():
+        if meta.get("role") in {"entry", "router"} or meta.get("load_policy") == "never_fetch":
+            continue
+        if meta.get("visits", 0) != 0:
+            continue
+        if clusters:
+            node_cluster = path.split("/")[0] if "/" in path else "default"
+            c_info = clusters.get(node_cluster)
+            if not c_info or c_info.get("runs", 0) < min_runs:
+                continue
+            cond = c_info.get("nodes", {}).get(path, meta.get("conductivity", 1.0))
+            if cond < atrophy_threshold:
+                count += 1
+        else:
+            if total_runs >= min_runs and meta.get("conductivity", 1.0) < atrophy_threshold:
+                count += 1
+    return count
+
+
 def render_routes_md(network: dict, config: dict) -> str:
     nodes = network.get("nodes", {})
     edges = network.get("edges", [])
+    clusters = network.get("clusters", {})
+    reflex_warnings = network.get("reflex_warnings", {})
+    reflex_min_hits = int(config.get("reflex_min_hits", 2))
+
     shortcuts = sorted(
         [e for e in edges if e.get("direct_hop")],
         key=lambda e: (-e.get("conductivity", 0.0), -e.get("traversals", 0)),
-    )[:7]
+    )[:5]
 
     top_nodes = sorted(
-        nodes.items(),
+        [(p, m) for p, m in nodes.items() if m.get("load_policy") != "never_fetch"],
         key=lambda kv: (-kv[1].get("conductivity", 0.0), -kv[1].get("visits", 0), kv[0]),
-    )[:10]
+    )[:8]
 
     traps = sorted(
         [
@@ -274,20 +557,24 @@ def render_routes_md(network: dict, config: dict) -> str:
             if meta.get("dead_end_hits", 0) >= 2 and meta.get("dead_end_hits", 0) > meta.get("visits", 0)
         ],
         key=lambda kv: (-kv[1].get("dead_end_hits", 0), -kv[1].get("est_tokens", 0)),
+    )[:3]
+
+    never_fetch = sorted(
+        [(p, m) for p, m in nodes.items() if m.get("load_policy") == "never_fetch"],
+        key=lambda kv: (-kv[1].get("est_tokens", 0), kv[0]),
     )[:4]
 
-    atrophy_threshold = config.get("atrophy_threshold", 0.25)
-    min_runs = config.get("min_runs_before_prune", 5)
+    active_reflex = sorted(
+        [(k, v) for k, v in reflex_warnings.items() if v.get("hits", 0) >= reflex_min_hits],
+        key=lambda kv: (-kv[1].get("hits", 0), kv[0]),
+    )[:3]
+
     total_runs = network.get("total_runs", 0)
-    atrophy_count = sum(
-        1
-        for n in nodes.values()
-        if total_runs >= min_runs and n.get("conductivity", 1.0) < atrophy_threshold and n.get("visits", 0) == 0
-    )
+    atrophy_count = count_atrophy_watch(network, config)
 
     lines = [
         "# wjhrouting Fast-Path Map",
-        f"Archetype: `{config.get('archetype', 'hybrid')}` | Runs: `{total_runs}` | Nodes: `{len(nodes)}` | Atrophy watch: `{atrophy_count}`",
+        f"Archetype: `{config.get('archetype', 'hybrid')}` | Runs: `{total_runs}` | Nodes: `{len(nodes)}` | Clusters: `{len(clusters)}` | Atrophy watch: `{atrophy_count}`",
         "",
         "## Direct-Hop Shortcuts",
     ]
@@ -301,22 +588,35 @@ def render_routes_md(network: dict, config: dict) -> str:
 
     lines.extend(["", "## High-Conductivity Nodes (Read First)"])
     for path, meta in top_nodes:
+        pol = meta.get("load_policy", "on_demand")
+        pol_tag = f"/{pol}" if pol != "on_demand" else ""
         lines.append(
-            f"- `{path}` [{meta['role']}] ~{meta['est_tokens']} tok | D={meta['conductivity']:.2f} | visits={meta['visits']}"
+            f"- `{path}` [{meta['role']}{pol_tag}] ~{meta['est_tokens']} tok | D={meta['conductivity']:.2f} | visits={meta['visits']}"
         )
 
     if traps:
-        lines.extend(["", "## Avoid (Dead-End Traps - Do NOT Load Unless Required)"])
+        lines.extend(["", "## Avoid (Dead-End Traps)"])
         for path, meta in traps:
             lines.append(
                 f"- `{path}` (~{meta['est_tokens']} tok | dead_ends={meta['dead_end_hits']}, visits={meta['visits']})"
             )
 
+    if never_fetch:
+        lines.extend(["", "## Never Fetch"])
+        for path, meta in never_fetch:
+            lines.append(f"- `{path}` (~{meta['est_tokens']} tok | load_policy=never_fetch)")
+
+    if active_reflex:
+        lines.extend(["", "## Reflex Warnings"])
+        for _, info in active_reflex:
+            lines.append(f"- ({info['hits']}x) {info.get('reason', '')[:110]}")
+
     lines.extend(
         [
             "",
-            "## End-of-Run Check-In",
-            "Log visited nodes & dead-ends via `.wjhrouting/tools/log_run.py` (or append to `.wjhrouting/run_log.jsonl`).",
+            "## Quick Commands",
+            "- Route: `python3 .wjhrouting/tools/route.py brief . --task \"<task>\"` (`query`, `symbol`, `slice`, `web`)",
+            "- Log: `python3 .wjhrouting/tools/log_run.py . --task \"<task>\" --nodes \"<paths>\" --outcome success`",
         ]
     )
     return "\n".join(lines[:48]) + "\n"
@@ -396,12 +696,15 @@ def main() -> None:
     config_path = wjh_dir / "config.json"
     if config_path.exists() and args.refresh:
         config = json.loads(config_path.read_text(encoding="utf-8"))
-        config["version"] = "1.2.0"
+        config["version"] = VERSION
         config["archetype"] = archetype
+        for k, v in V2_CONFIG_DEFAULTS.items():
+            if k not in config:
+                config[k] = json.loads(json.dumps(v))
         config["updated_at"] = datetime.now(timezone.utc).isoformat()
     else:
         config = {
-            "version": "1.2.0",
+            "version": VERSION,
             "repository": "https://github.com/wasimjh/wjhrouting",
             "archetype": archetype,
             "gamma_decay": 0.15,
@@ -411,6 +714,7 @@ def main() -> None:
             "shortcut_min_efficiency": 0.70,
             "shortcut_min_repeats": 2,
             **defaults,
+            **json.loads(json.dumps(V2_CONFIG_DEFAULTS)),
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
@@ -426,6 +730,8 @@ def main() -> None:
         inbound_counts[e["target"]] = inbound_counts.get(e["target"], 0) + 1
 
     nodes: dict[str, dict] = {}
+    total_anchors = 0
+    total_symbols = 0
     for f, rp in zip(files, rel_paths):
         size_bytes = f.stat().st_size
         est_tokens = max(1, round(size_bytes / 4))
@@ -433,6 +739,10 @@ def main() -> None:
         role = classify_role(rp)
         if role == "leaf" and inbound_counts.get(rp, 0) == 0:
             role = "dormant"
+        load_policy = classify_load_policy(rp, role, est_tokens, config)
+        anchors, symbols = ([], []) if load_policy == "never_fetch" else extract_anchors_and_symbols(f)
+        total_anchors += len(anchors)
+        total_symbols += len(symbols)
 
         if rp in prior_nodes:
             meta = dict(prior_nodes[rp])
@@ -440,10 +750,14 @@ def main() -> None:
             meta["depth"] = depth
             meta["role"] = role if meta.get("visits", 0) == 0 else meta.get("role", role)
             meta["inbound_static"] = inbound_counts.get(rp, 0)
+            meta["load_policy"] = load_policy
+            meta["anchors"] = anchors
+            meta["symbols"] = symbols
             nodes[rp] = meta
         else:
             nodes[rp] = {
                 "role": role,
+                "load_policy": load_policy,
                 "est_tokens": est_tokens,
                 "depth": depth,
                 "inbound_static": inbound_counts.get(rp, 0),
@@ -451,6 +765,8 @@ def main() -> None:
                 "visits": 0,
                 "dead_end_hits": 0,
                 "last_visited_run": 0,
+                "anchors": anchors,
+                "symbols": symbols,
             }
 
     merged_edges: dict[tuple[str, str], dict] = {}
@@ -470,6 +786,10 @@ def main() -> None:
         "chain_counts": prior_net.get("chain_counts", {}),
         "nodes": nodes,
         "edges": list(merged_edges.values()),
+        "clusters": prior_net.get("clusters", {}),
+        "coactivation": prior_net.get("coactivation", {}),
+        "anchor_flux": prior_net.get("anchor_flux", {}),
+        "reflex_warnings": prior_net.get("reflex_warnings", {}),
     }
     net_path.write_text(json.dumps(network, indent=2) + "\n", encoding="utf-8")
 
@@ -484,10 +804,13 @@ def main() -> None:
         json.dumps(
             {
                 "status": "ok",
+                "version": VERSION,
                 "target": str(root),
                 "archetype": archetype,
                 "nodes": len(nodes),
                 "static_veins": len(merged_edges),
+                "anchors_indexed": total_anchors,
+                "symbols_indexed": total_symbols,
                 "agents_hook_updated": hook_attached,
                 "agent_pointers_created": created_pointers,
                 "overlay": str(wjh_dir),
