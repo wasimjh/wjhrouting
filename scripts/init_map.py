@@ -64,6 +64,34 @@ DEFAULT_HOOK = """<!-- wjhrouting:start -->
 <!-- wjhrouting:end -->
 """
 
+TOOL_SCRIPTS = (
+    "init_map.py",
+    "log_run.py",
+    "propose.py",
+    "validate.py",
+    "apply_proposal.py",
+    "index_folder.py",
+    "render_graph.py",
+)
+
+
+def strip_fenced_code(text: str) -> str:
+    out_lines: list[str] = []
+    in_fence = False
+    fence_char = ""
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if not in_fence:
+            if stripped.startswith(("```", "~~~")):
+                in_fence = True
+                fence_char = stripped[:3]
+                continue
+            out_lines.append(line)
+        else:
+            if stripped.startswith(fence_char):
+                in_fence = False
+    return "\n".join(out_lines)
+
 
 def is_github_url(target: str) -> bool:
     return bool(re.match(r"^(https?://)?(www\.)?github\.com/[\w.-]+/[\w.-]+", target.strip()))
@@ -126,9 +154,9 @@ def classify_role(rel_path: str) -> str:
     parts = rel_path.split("/")
     lower = rel_path.lower()
 
-    if name in {"SKILL.md", "AGENTS.md", "CLAUDE.md", "README.md", "main.py", "app.py", "index.ts", "index.js"}:
+    if name in {"SKILL.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "README.md", "main.py", "app.py", "index.ts", "index.js"}:
         return "entry"
-    if name in {"package.json", "pyproject.toml", "Cargo.toml", "go.mod", "manifest.json", "routes.md", "index.md"}:
+    if name in {"package.json", "pyproject.toml", "Cargo.toml", "go.mod", "manifest.json", "routes.md", "index.md", "_index.md"}:
         return "router"
     if "tests" in parts or "test" in parts or name.startswith("test_") or ".spec." in name or ".test." in name:
         return "test"
@@ -150,6 +178,7 @@ def extract_static_edges(root: Path, rel_paths: list[str]) -> list[dict]:
 
     edges: dict[tuple[str, str], dict] = {}
     md_link_re = re.compile(r"\[[^\]]*\]\(([^)#\s]+)")
+    at_ptr_re = re.compile(r"^\s*@([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)\s*$", re.MULTILINE)
     backtick_path_re = re.compile(r"`([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)`")
     py_import_re = re.compile(r"^\s*(?:from|import)\s+([A-Za-z0-9_.]+)", re.MULTILINE)
     js_import_re = re.compile(r"""(?:from|require\()\s*['"](\.[^'"]+)['"]""")
@@ -161,10 +190,11 @@ def extract_static_edges(root: Path, rel_paths: list[str]) -> list[dict]:
         if full.suffix.lower() not in text_exts:
             continue
         try:
-            content = full.read_text(encoding="utf-8", errors="ignore")
+            raw_content = full.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
 
+        content = strip_fenced_code(raw_content) if full.suffix.lower() in {".md", ".txt"} else raw_content
         parent = Path(rp).parent
         candidates: set[str] = set()
 
@@ -176,6 +206,11 @@ def extract_static_edges(root: Path, rel_paths: list[str]) -> list[dict]:
                 candidates.add(resolved)
             elif match in rel_set:
                 candidates.add(match)
+
+        for match in at_ptr_re.findall(content):
+            norm = match.lstrip("./")
+            if norm in rel_set:
+                candidates.add(norm)
 
         for match in backtick_path_re.findall(content):
             norm = match.lstrip("./")
@@ -225,12 +260,21 @@ def render_routes_md(network: dict, config: dict) -> str:
     shortcuts = sorted(
         [e for e in edges if e.get("direct_hop")],
         key=lambda e: (-e.get("conductivity", 0.0), -e.get("traversals", 0)),
-    )[:8]
+    )[:7]
 
     top_nodes = sorted(
         nodes.items(),
         key=lambda kv: (-kv[1].get("conductivity", 0.0), -kv[1].get("visits", 0), kv[0]),
-    )[:12]
+    )[:10]
+
+    traps = sorted(
+        [
+            (path, meta)
+            for path, meta in nodes.items()
+            if meta.get("dead_end_hits", 0) >= 2 and meta.get("dead_end_hits", 0) > meta.get("visits", 0)
+        ],
+        key=lambda kv: (-kv[1].get("dead_end_hits", 0), -kv[1].get("est_tokens", 0)),
+    )[:4]
 
     atrophy_threshold = config.get("atrophy_threshold", 0.25)
     min_runs = config.get("min_runs_before_prune", 5)
@@ -261,6 +305,13 @@ def render_routes_md(network: dict, config: dict) -> str:
             f"- `{path}` [{meta['role']}] ~{meta['est_tokens']} tok | D={meta['conductivity']:.2f} | visits={meta['visits']}"
         )
 
+    if traps:
+        lines.extend(["", "## Avoid (Dead-End Traps - Do NOT Load Unless Required)"])
+        for path, meta in traps:
+            lines.append(
+                f"- `{path}` (~{meta['est_tokens']} tok | dead_ends={meta['dead_end_hits']}, visits={meta['visits']})"
+            )
+
     lines.extend(
         [
             "",
@@ -286,10 +337,20 @@ def attach_agents_hook(root: Path, skill_root: Path) -> bool:
     return True
 
 
+def attach_agent_pointers(root: Path) -> list[str]:
+    created: list[str] = []
+    for fname in ("CLAUDE.md", "GEMINI.md"):
+        p = root / fname
+        if not p.exists():
+            p.write_text("@AGENTS.md\n", encoding="utf-8")
+            created.append(fname)
+    return created
+
+
 def copy_tools(wjh_dir: Path, script_dir: Path) -> None:
     tools_dir = wjh_dir / "tools"
     tools_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("init_map.py", "log_run.py", "propose.py", "render_graph.py"):
+    for name in TOOL_SCRIPTS:
         src = script_dir / name
         if src.exists():
             shutil.copy2(src, tools_dir / name)
@@ -301,6 +362,11 @@ def main() -> None:
     parser.add_argument("--clone-dir", default=None, help="Destination directory when cloning a GitHub URL")
     parser.add_argument("--refresh", action="store_true", help="Refresh file inventory while preserving conductivity history")
     parser.add_argument("--no-hook", action="store_true", help="Skip attaching pointer block to AGENTS.md")
+    parser.add_argument(
+        "--agent-pointers",
+        action="store_true",
+        help="Create 1-line @AGENTS.md pointers for CLAUDE.md and GEMINI.md if absent",
+    )
     args = parser.parse_args()
 
     root = clone_github_repo(args.target, args.clone_dir) if is_github_url(args.target) else Path(args.target).resolve()
@@ -311,6 +377,17 @@ def main() -> None:
     wjh_dir = root / ".wjhrouting"
     wjh_dir.mkdir(parents=True, exist_ok=True)
 
+    script_dir = Path(__file__).resolve().parent
+    skill_root = script_dir.parent
+
+    hook_attached = False
+    if not args.no_hook:
+        hook_attached = attach_agents_hook(root, skill_root)
+
+    created_pointers: list[str] = []
+    if args.agent_pointers:
+        created_pointers = attach_agent_pointers(root)
+
     files = collect_files(root)
     rel_paths = [f.relative_to(root).as_posix() for f in files]
     archetype = detect_archetype(root, rel_paths)
@@ -319,11 +396,13 @@ def main() -> None:
     config_path = wjh_dir / "config.json"
     if config_path.exists() and args.refresh:
         config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["version"] = "1.2.0"
         config["archetype"] = archetype
         config["updated_at"] = datetime.now(timezone.utc).isoformat()
     else:
         config = {
-            "version": "1.0.0",
+            "version": "1.2.0",
+            "repository": "https://github.com/wasimjh/wjhrouting",
             "archetype": archetype,
             "gamma_decay": 0.15,
             "alpha_reinforce": 0.45,
@@ -399,14 +478,7 @@ def main() -> None:
         run_log.write_text("", encoding="utf-8")
 
     (wjh_dir / "routes.md").write_text(render_routes_md(network, config), encoding="utf-8")
-
-    script_dir = Path(__file__).resolve().parent
-    skill_root = script_dir.parent
     copy_tools(wjh_dir, script_dir)
-
-    hook_attached = False
-    if not args.no_hook:
-        hook_attached = attach_agents_hook(root, skill_root)
 
     print(
         json.dumps(
@@ -417,6 +489,7 @@ def main() -> None:
                 "nodes": len(nodes),
                 "static_veins": len(merged_edges),
                 "agents_hook_updated": hook_attached,
+                "agent_pointers_created": created_pointers,
                 "overlay": str(wjh_dir),
             },
             indent=2,

@@ -97,7 +97,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <h1>wjhrouting &middot; Physarum Network Map</h1>
+  <h1><a href="https://github.com/wasimjh/wjhrouting" target="_blank" rel="noopener" style="color:inherit;text-decoration:none;">wjhrouting</a> &middot; Physarum Network Map</h1>
   <div class="stats" id="stats"></div>
   <div class="controls">
     <input type="search" id="search" placeholder="Filter nodes by path...">

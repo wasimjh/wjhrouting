@@ -33,7 +33,6 @@ def compute_efficiency(
     nodes_map: dict,
     config: dict,
 ) -> tuple[float, float, float]:
-    # Input efficiency (proxy + optional actual input_tokens)
     if input_tokens is not None and input_tokens > 0:
         in_footprint = input_tokens
     else:
@@ -47,7 +46,6 @@ def compute_efficiency(
     hop_penalty = max(0.0, (len(nodes_visited) - 4) * 0.05)
     e_in = clamp(1.0 / (1.0 + max(0.0, r_in - 1.0)) - dead_end_penalty - hop_penalty, 0.05, 1.0)
 
-    # Output efficiency (outcome + retries + optional actual output_tokens)
     outcome_scores = {"success": 1.0, "partial": 0.55, "failure": 0.15}
     base_out = outcome_scores.get(outcome, 0.55)
     retry_penalty = max(0, retries) * 0.18
@@ -68,12 +66,21 @@ def render_routes_md(network: dict, config: dict) -> str:
     shortcuts = sorted(
         [e for e in edges if e.get("direct_hop")],
         key=lambda e: (-e.get("conductivity", 0.0), -e.get("traversals", 0)),
-    )[:8]
+    )[:7]
 
     top_nodes = sorted(
         nodes.items(),
         key=lambda kv: (-kv[1].get("conductivity", 0.0), -kv[1].get("visits", 0), kv[0]),
-    )[:12]
+    )[:10]
+
+    traps = sorted(
+        [
+            (path, meta)
+            for path, meta in nodes.items()
+            if meta.get("dead_end_hits", 0) >= 2 and meta.get("dead_end_hits", 0) > meta.get("visits", 0)
+        ],
+        key=lambda kv: (-kv[1].get("dead_end_hits", 0), -kv[1].get("est_tokens", 0)),
+    )[:4]
 
     atrophy_threshold = config.get("atrophy_threshold", 0.25)
     min_runs = config.get("min_runs_before_prune", 5)
@@ -103,6 +110,13 @@ def render_routes_md(network: dict, config: dict) -> str:
         lines.append(
             f"- `{path}` [{meta['role']}] ~{meta['est_tokens']} tok | D={meta['conductivity']:.2f} | visits={meta['visits']}"
         )
+
+    if traps:
+        lines.extend(["", "## Avoid (Dead-End Traps - Do NOT Load Unless Required)"])
+        for path, meta in traps:
+            lines.append(
+                f"- `{path}` (~{meta['est_tokens']} tok | dead_ends={meta['dead_end_hits']}, visits={meta['visits']})"
+            )
 
     lines.extend(
         [
@@ -174,7 +188,6 @@ def main() -> None:
     gamma = float(config.get("gamma_decay", 0.15))
     alpha = float(config.get("alpha_reinforce", 0.45))
 
-    # 1. Global gentle decay on all nodes and edges
     for meta in nodes_map.values():
         meta["conductivity"] = round(clamp(meta.get("conductivity", 1.0) * (1.0 - gamma), 0.05, 5.0), 4)
 
@@ -183,7 +196,6 @@ def main() -> None:
         edge["conductivity"] = round(clamp(edge.get("conductivity", 1.0) * (1.0 - gamma), 0.05, 5.0), 4)
         edge_index[(edge["source"], edge["target"])] = edge
 
-    # 2. Reinforce productively visited nodes
     for p in nodes_visited:
         meta = nodes_map[p]
         meta["conductivity"] = round(clamp(meta["conductivity"] + alpha * efficiency, 0.05, 5.0), 4)
@@ -192,13 +204,11 @@ def main() -> None:
         if meta.get("role") == "dormant":
             meta["role"] = "leaf"
 
-    # 3. Apply dead-end drag
     for p in dead_ends:
         meta = nodes_map[p]
         meta["conductivity"] = round(clamp(meta["conductivity"] - 0.10, 0.05, 5.0), 4)
         meta["dead_end_hits"] = meta.get("dead_end_hits", 0) + 1
 
-    # 4. Reinforce traversed veins
     for i in range(len(nodes_visited) - 1):
         src, dst = nodes_visited[i], nodes_visited[i + 1]
         if src == dst:
@@ -217,7 +227,6 @@ def main() -> None:
         e["conductivity"] = round(clamp(e["conductivity"] + alpha * efficiency, 0.05, 5.0), 4)
         e["traversals"] = e.get("traversals", 0) + 1
 
-    # 5. Direct-hop shortcut synthesis for repeated efficient multi-hop chains
     new_shortcuts: list[str] = []
     min_eff = float(config.get("shortcut_min_efficiency", 0.70))
     min_rep = int(config.get("shortcut_min_repeats", 2))
